@@ -2,7 +2,6 @@ import concurrent.futures as cf
 import threading
 import pandas as pd
 import re
-import os
 from dotenv import load_dotenv
 from netmiko import ConnectHandler, NetMikoTimeoutException, NetMikoAuthenticationException
 from paramiko.ssh_exception import SSHException
@@ -31,10 +30,11 @@ except ValueError as e:
 
 # Save results
 def save_results(results_list, output_file):
-    header = ['ip_address', 'expected_hostname', 'brand', 'interface', 'status', 'description', 'result']
+    header = ['ip_address', 'expected_hostname', 'vendor', 'interface', 'status', 'description', 'result']
     df_results = pd.DataFrame(results_list, columns=header)
     df_results.to_excel(output_file, index=False)
     pprint(f'Resultados guardados en {output_file}')
+    pprint(df_results)
 
 # Function to connect to a device
 def connect_device(device_params, ip_address):
@@ -65,17 +65,16 @@ def handle_exceptions(ip_address, expected_hostname, vendor, err, results, resul
     with results_lock:
         results.append(error_data)
 
-# Function to extract interfaces with MPLS/INT from Cisco devices (IOS/IOS-XE)
+# Function to extract interfaces from Cisco devices (IOS/IOS-XE)
 def extract_cisco_interfaces(net_connect, ip_address, expected_hostname, results, results_lock):
     """
-    Extracts interfaces with MPLS/INT from Cisco devices (IOS/IOS-XE)
+    Extracts interfaces from Cisco devices (IOS/IOS-XE)
     or delegates to the Nexus function if a Nexus is detected.
     """
     current_prompt = net_connect.find_prompt()
     
     is_nexus = False
     try:
-    # Send a basic command to get version information
         version_output = net_connect.send_command("show version | include Cisco", use_textfsm=False, read_timeout=10)
         if "Cisco Nexus" in version_output or "NX-OS" in version_output:
             is_nexus = True
@@ -106,7 +105,6 @@ def extract_cisco_interfaces(net_connect, ip_address, expected_hostname, results
         interface = parts[0].strip()
         status = parts[1].strip()
         description = parts[3].strip() if len(parts) > 3 else ''
-        print(f"Interface: {interface}, Status: {status}, Description: {description}")
         found_interfaces_for_device.append({
             'ip_address': ip_address,
             'expected_hostname': expected_hostname,
@@ -131,7 +129,7 @@ def extract_cisco_interfaces(net_connect, ip_address, expected_hostname, results
     with results_lock:
         results.extend(found_interfaces_for_device)
 
-# Function to extract interfaces with MPLS/INT from Cisco Nexus devices
+# Function to extract interfaces from Cisco Nexus devices
 def extract_cisco_nexus_interfaces(net_connect, ip_address, expected_hostname, results, results_lock):
     current_prompt = net_connect.find_prompt()
     
@@ -152,7 +150,6 @@ def extract_cisco_nexus_interfaces(net_connect, ip_address, expected_hostname, r
         interface = parts[0].strip()
         speed = parts[2].strip()
         description = parts[3].strip() if len(parts) > 3 else ''
-        print(f"Interface: {interface}, Status: {speed}, Description: {description}")
         found_interfaces_for_device.append({
             'ip_address': ip_address,
             'expected_hostname': expected_hostname,
@@ -177,36 +174,73 @@ def extract_cisco_nexus_interfaces(net_connect, ip_address, expected_hostname, r
     with results_lock:
         results.extend(found_interfaces_for_device)
 
-# Function to extract interfaces with MPLS/INT from Extreme devices
+# Function to extract interfaces from Extreme devices
 def extract_extreme_interfaces(net_connect, ip_address, expected_hostname, results, results_lock):
-    """Extracts interfaces with MPLS/INT from Extreme devices."""
+    """Extracts interfaces from Extreme devices."""
     current_prompt = net_connect.find_prompt()
     output_interfaces = net_connect.send_command(
-        f"show port description | include MPLS|MOV|IFX|CLR",
+        f"show port description ",
         expect_string=current_prompt,
         read_timeout=180
     )
     
-    pattern = re.compile(
-        r"^(?P<interface>\d+)\s+(?P<description>.*(?:MPLS|INT|MOV|IFX).*)$",
-        re.MULTILINE 
-    )
-    
+    lines = output_interfaces.splitlines()
+    header_idx = None
+    header_line = None
+    for i, ln in enumerate(lines):
+        if 'Port' in ln and 'Display' in ln:
+            header_idx = i
+            header_line = ln
+            break
+
     found_interfaces_for_device = []
-    matches = pattern.finditer(output_interfaces)
-    for match in matches:
-        interface = match.group("interface").strip()
-        description = match.group("description").strip()
-        
-        found_interfaces_for_device.append({
-            'ip_address': ip_address,
-            'expected_hostname': expected_hostname,
-            'brand': 'extreme',
-            'interface': interface,
-            'status': 'N/A',
-            'description': description,
-            'result': 'Success'
-        })
+
+    if header_line:
+        disp_start = header_line.find('Display')
+        desc_start = header_line.find('Description')
+        if disp_start == -1:
+            disp_start = 6
+        if desc_start == -1:
+            desc_start = disp_start + 20
+
+        for ln in lines[header_idx+1:]:
+            if not ln.strip() or ln.strip().startswith('====='):
+                continue
+
+            ln_padded = ln + ' ' * (max(0, desc_start - len(ln)))
+            interface = ln_padded[:disp_start].strip()
+            display = ln_padded[disp_start:desc_start].strip()
+
+            if not display:
+                continue
+            
+            found_interfaces_for_device.append({
+                'ip_address': ip_address,
+                'expected_hostname': expected_hostname,
+                'brand': 'extreme',
+                'interface': interface,
+                'status': 'N/A',
+                'description': display,
+                'result': 'Success'
+            })
+    else:
+        # Fallback: try regex per line
+        pattern = re.compile(r"^\s*(?P<interface>\d+)\s+(?P<description>.*?)\s*$", re.MULTILINE)
+        matches = pattern.finditer(output_interfaces)
+        for match in matches:
+            interface = match.group("interface").strip()
+            description = match.group("description").strip()
+            if not description:
+                continue
+            found_interfaces_for_device.append({
+                'ip_address': ip_address,
+                'expected_hostname': expected_hostname,
+                'brand': 'extreme',
+                'interface': interface,
+                'status': 'N/A',
+                'description': description,
+                'result': 'Success'
+            })
 
     if not found_interfaces_for_device:
         found_interfaces_for_device.append({
@@ -215,7 +249,7 @@ def extract_extreme_interfaces(net_connect, ip_address, expected_hostname, resul
             'brand': 'extreme',
             'interface': 'N/A',
             'status': 'N/A',
-            'description': 'No interfaces with MPLS or INT found',
+            'description': 'No interfaces description found',
             'result': 'No relevant interfaces'
         })
     
@@ -226,31 +260,61 @@ def extract_extreme_interfaces(net_connect, ip_address, expected_hostname, resul
 def extract_huawei_interfaces(net_connect, ip_address, expected_hostname, results, results_lock):
     current_prompt = net_connect.find_prompt()
     output_interfaces = net_connect.send_command(
-        f"display interface description | include MPLS|INET",
+        f"display interface description",
         expect_string=current_prompt,
         read_timeout=180
     )
-    pattern = re.compile(
-        r"^(?P<interface>\S+)\s+(?:\S+)\s+(?:\S+)\s+(?P<description>.*(?:MPLS|INET).*)$",
-        re.MULTILINE
-    )
+
+    lines = output_interfaces.splitlines()
+    header_idx = None
+    for i, ln in enumerate(lines):
+        if 'Interface' in ln and 'PHY' in ln and 'Protocol' in ln:
+            header_idx = i
+            break
+
+    pattern = re.compile(r"^(?P<interface>\S+)\s+(?P<status_phy>\S+)\s+(?:\S+)\s+(?P<description>.*)$")
 
     found_interfaces_for_device = []
-    matches = pattern.finditer(output_interfaces)
-    for match in matches:
-        interface = match.group("interface").strip()
-        description = match.group("description").strip()        
-        status = "N/A (from description)" 
-        
-        found_interfaces_for_device.append({
-            'ip_address': ip_address,
-            'expected_hostname': expected_hostname,
-            'brand': 'huawei',
-            'interface': interface,
-            'status': status,
-            'description': description,
-            'result': 'Success'
-        })
+    if header_idx is not None:
+        for ln in lines[header_idx+1:]:
+            if not ln.strip():
+                continue
+            m = pattern.match(ln)
+            if not m:
+                continue
+            interface = m.group("interface").strip()
+            description = m.group("description").strip()
+            status_phy = m.group("status_phy").strip()
+
+            if not re.search(r"\d", interface):
+                continue
+            found_interfaces_for_device.append({
+                'ip_address': ip_address,
+                'expected_hostname': expected_hostname,
+                'brand': 'huawei',
+                'interface': interface,
+                'status': status_phy,
+                'description': description,
+                'result': 'Success'
+            })
+    else:
+
+        matches = pattern.finditer(output_interfaces)
+        for match in matches:
+            interface = match.group("interface").strip()
+            description = match.group("description").strip()
+            status_phy = match.group("status_phy").strip()
+            if not re.search(r"\d", interface):
+                continue
+            found_interfaces_for_device.append({
+                'ip_address': ip_address,
+                'expected_hostname': expected_hostname,
+                'brand': 'huawei',
+                'interface': interface,
+                'status': status_phy,
+                'description': description,
+                'result': 'Success'
+            })
     
     if not found_interfaces_for_device:
         found_interfaces_for_device.append({
@@ -259,7 +323,7 @@ def extract_huawei_interfaces(net_connect, ip_address, expected_hostname, result
             'brand': 'huawei',
             'interface': 'N/A',
             'status': 'N/A',
-            'description': 'No interfaces with MPLS or INET found (Huawei)',
+            'description': 'N/A',
             'result': 'No relevant interfaces'
         })
     
@@ -289,7 +353,7 @@ def verify_device(row):
     
     try:
         with connect_device(device_params, ip_address) as net_connect:
-            net_connect.enable() # Assuming enable is necessary for all
+            net_connect.enable()
 
             # Execute the vendor-specific extraction function, passing results and results_lock
             extract_func(net_connect, ip_address, expected_hostname, results, results_lock)
@@ -304,7 +368,7 @@ with cf.ThreadPoolExecutor() as executor:
         future.result()
 
 # Save results
-output_excel_file = './Results/filtered_interfaces_summary.xlsx'
+output_excel_file = './Results/all_interfaces_results.xlsx'
 save_results(results, output_excel_file)
 
 # Calculate and display the total execution time
