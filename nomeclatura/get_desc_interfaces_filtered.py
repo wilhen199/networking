@@ -1,5 +1,4 @@
 import concurrent.futures as cf
-import threading
 import pandas as pd
 import re
 from dotenv import load_dotenv
@@ -10,12 +9,6 @@ from rich.pretty import pprint
 import time
 
 load_dotenv()
-
-start_time = time.time()
-
-# List to store results and its Lock for concurrency
-results = []
-results_lock = threading.Lock()
 
 # Read data from the Excel file
 try:
@@ -42,30 +35,8 @@ def connect_device(device_params, ip_address):
     device_params_local['session_log'] = f"./session_logs/{ip_address}.log"
     return ConnectHandler(**device_params_local)
 
-# Generic error handling function
-def handle_exceptions(ip_address, expected_hostname, vendor, err, results, results_lock):
-    error_map = {
-        NetMikoTimeoutException: "Error: Timeout",
-        NetMikoAuthenticationException: "Error: Authentication failed",
-        SSHException: "Error: SSH connection failed"
-    }
-    error_msg = error_map.get(type(err), f"Error: General {err}")
-    pprint(f"{ip_address} - {error_msg}")
-    
-    error_data = {
-        'ip_address': ip_address,
-        'expected_hostname': expected_hostname,
-        'vendor': vendor,
-        'interface': 'N/A',
-        'status': 'N/A',
-        'description': error_msg,
-        'result': 'Error'
-    }
-    with results_lock:
-        results.append(error_data)
-
 # Function to extract interfaces with MPLS/INET/P2P from Cisco devices (IOS/IOS-XE)
-def extract_cisco_interfaces(net_connect, ip_address, expected_hostname, results, results_lock):
+def extract_cisco_interfaces(net_connect, ip_address, expected_hostname):
     """
     Extracts interfaces from Cisco devices (IOS/IOS-XE)
     or delegates to the Nexus function if a Nexus is detected.
@@ -85,7 +56,7 @@ def extract_cisco_interfaces(net_connect, ip_address, expected_hostname, results
         # If version command fails, proceed as IOS and let it fail if it's Nexus and commands don't match.
 
     if is_nexus:
-        return extract_cisco_nexus_interfaces(net_connect, ip_address, expected_hostname, results, results_lock)
+        return extract_cisco_nexus_interfaces(net_connect, ip_address, expected_hostname)
     
     output_interfaces = net_connect.send_command(
         f"show interface description | include MPLS|INET|P2P",
@@ -126,11 +97,10 @@ def extract_cisco_interfaces(net_connect, ip_address, expected_hostname, results
             'result': 'No relevant interfaces'
         })
     
-    with results_lock:
-        results.extend(found_interfaces_for_device)
+    return found_interfaces_for_device
 
 # Function to extract interfaces with MPLS/INT/P2P from Cisco Nexus devices
-def extract_cisco_nexus_interfaces(net_connect, ip_address, expected_hostname, results, results_lock):
+def extract_cisco_nexus_interfaces(net_connect, ip_address, expected_hostname):
     current_prompt = net_connect.find_prompt()
     
     output_interfaces_raw = net_connect.send_command(
@@ -180,11 +150,10 @@ def extract_cisco_nexus_interfaces(net_connect, ip_address, expected_hostname, r
             'result': 'No relevant interfaces'
         })
     
-    with results_lock:
-        results.extend(found_interfaces_for_device)
+    return found_interfaces_for_device
 
 # Function to extract interfaces with MPLS/INET/P2P from Extreme devices
-def extract_extreme_interfaces(net_connect, ip_address, expected_hostname, results, results_lock):
+def extract_extreme_interfaces(net_connect, ip_address, expected_hostname):
     """Extract interfaces with MPLS/INET/P2P from Extreme devices."""
     prompt_pattern = rf"({re.escape(expected_hostname)})\.\d+\s*#\s*"
     output_interfaces = net_connect.send_command(
@@ -334,11 +303,10 @@ def extract_extreme_interfaces(net_connect, ip_address, expected_hostname, resul
             'result': 'No relevant interfaces'
         })
     
-    with results_lock:
-        results.extend(found_interfaces_for_device)
+    return found_interfaces_for_device
 
 # Function to extract interfaces with MPLS/INT from Huawei devices
-def extract_huawei_interfaces(net_connect, ip_address, expected_hostname, results, results_lock):
+def extract_huawei_interfaces(net_connect, ip_address, expected_hostname):
     current_prompt = net_connect.find_prompt()
     output_interfaces = net_connect.send_command(
         f"display interface description | include MPLS|INET|P2P",
@@ -411,8 +379,7 @@ def extract_huawei_interfaces(net_connect, ip_address, expected_hostname, result
             'result': 'No relevant interfaces with MPLS | INET | P2P found'
         })
     
-    with results_lock:
-        results.extend(found_interfaces_for_device)
+    return found_interfaces_for_device
 
 # Dictionary of functions by brand; adjust if SSH or Telnet is required
 BRAND_HANDLERS = {
@@ -429,8 +396,14 @@ def verify_device(row):
 
     handler = BRAND_HANDLERS.get(vendor)
     if not handler:
-        handle_exceptions(ip_address, expected_hostname, vendor, f"Vendor '{vendor}' no soportado", results, results_lock)
-        return
+        return [{
+            'ip_address': ip_address,
+            'expected_hostname': expected_hostname,
+            'vendor': vendor,
+            'interface': 'N/A',
+            'status': 'N/A',
+            'description': f"Vendor '{vendor}' not supported",
+            'result': 'Error'}]
 
     device_params = handler['params']
     extract_func = handler['extract_func']
@@ -439,23 +412,55 @@ def verify_device(row):
         with connect_device(device_params, ip_address) as net_connect:
             net_connect.enable()
 
-            # Execute the vendor-specific extraction function, passing results and results_lock
-            extract_func(net_connect, ip_address, expected_hostname, results, results_lock)
+            # Execute the vendor-specific extraction function and return its results directly
+            return extract_func(net_connect, ip_address, expected_hostname)
                 
-    except Exception as err:
-        handle_exceptions(ip_address, expected_hostname, vendor, err, results, results_lock)
+    except (NetMikoAuthenticationException, NetMikoTimeoutException, SSHException) as err:
+        return [{
+            'ip_address': ip_address,
+            'expected_hostname': expected_hostname,
+            'vendor': vendor,
+            'error': str(err),
+            'result': 'Error'
+        }]
 
-# Run in multiple threads
-with cf.ThreadPoolExecutor() as executor:
-    futures = [executor.submit(verify_device, row) for _, row in df.iterrows()]
-    for future in cf.as_completed(futures):
-        future.result()
+def main():
+    start_time = time.time()
+    
+    # Read data from the Excel file
+    try: 
+        df = pd .read_excel('./Files/desc_interfaces.xlsx', 'Hoja1')
+        if 'vendor' not in df.columns:
+            raise ValueError("The 'vendor' column was not found in the Excel file.")
+    except FileNotFoundError:
+        pprint("Error: The file 'desc_interfaces.xlsx' was not found. Make sure it exists in the 'Files/' folder.")
+        return
+    except ValueError as e:
+        pprint(f"Excel file error: {e}")
+        return
 
-# Save results
-output_excel_file = './Results/filtered_interfaces_summary.xlsx'
-save_results(results, output_excel_file)
+    rows = df.to_dict("records")
 
-# Calculate and display total execution time
-end_time = time.time()
-elapsed_time = (end_time - start_time) / 60
-pprint(f'Tiempo total de ejecución: {elapsed_time:.2f} minutos')
+    results = []
+
+    # Run in multiple threads
+    with cf.ThreadPoolExecutor() as executor:
+        futures = [executor.submit(verify_device, row) for row in rows]
+        for future in cf.as_completed(futures):
+            device_results = future.result()
+            results.extend(device_results)
+    
+    # Save results
+    output_excel_file = './Results/filtered_interfaces_summary.xlsx'
+    save_results(results, output_excel_file)
+    
+    # Calculate and display total execution time
+    end_time = time.time()
+    elapsed_time = (end_time - start_time) / 60
+    pprint(f'Tiempo total de ejecución: {elapsed_time:.2f} minutos')
+
+if __name__ == "__main__":
+    try: 
+        main()
+    except Exception as e:
+        pprint(f"Fatal error: {e}")
