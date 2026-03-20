@@ -10,17 +10,6 @@ import time
 
 load_dotenv()
 
-# Read data from the Excel file
-try:
-    df = pd.read_excel('./Files/desc_interfaces.xlsx', 'Hoja1')
-    if 'vendor' not in df.columns:
-        raise ValueError("La columna 'vendor' no se encontró en el archivo Excel.")
-except FileNotFoundError:
-    pprint("Warning: The file 'desc_interfaces.xlsx' was not found. Make sure it exists in the 'Files/' folder.")
-except ValueError as e:
-    pprint(f"Excel file error: {e}")
-    exit()
-
 # Save results
 def save_results(results_list, output_file):
     header = ['ip_address', 'expected_hostname', 'vendor', 'interface', 'status', 'description', 'result']
