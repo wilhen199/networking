@@ -1,74 +1,84 @@
 import concurrent.futures as cf
-import threading
-import pandas as pd
 import re
-from netmiko import ConnectHandler, NetMikoTimeoutException, NetMikoAuthenticationException
-from paramiko.ssh_exception import SSHException
-import devices as dev
-from rich.pretty import pprint
+import threading
 import time
+
+import devices as dev
+import pandas as pd
+from netmiko import (
+    ConnectHandler,
+    NetMikoAuthenticationException,
+    NetMikoTimeoutException,
+)
+from paramiko.ssh_exception import SSHException
+from rich.pretty import pprint
 
 start_time = time.time()
 
-# Leer los datos del archivo xlsx usando pandas
-df = pd.read_excel('./Files/route_cisco.xlsx','Hoja1')
+# Read data from the xlsx file using pandas
+df = pd.read_excel("./Files/route_cisco.xlsx", "Hoja1")
 
-# Guardar el DataFrame en un archivo Excel
-output_file = './Results/route_cisco_results.xlsx'
+# Save the DataFrame to an Excel file
+output_file = "./Results/route_cisco_results.xlsx"
 
-# # Datos comunes de conexión (SSH o Telnet con cuenta NT, mantenimiento, fala04, faladmin)
+# # Common connection parameters (SSH or Telnet)
 device_params = dev.cisco_ssh
-#device_params = dev.cisco_ssh_mante
-#device_params = dev.cisco_ssh_fala04
-#device_params = dev.cisco_ssh_faladmin
-#device_params = dev.cisco_telnet
-#device_params = dev.cisco_telnet_mante
-#device_params = dev.cisco_telnet_fala04
-#device_params = dev.cisco_telnet_faladmin
+# device_params = dev.cisco_telnet
 
-# Lista para almacenar los resultados
+# List to store results
 results = []
 results_lock = threading.Lock()
 
+
 def verify_device(row):
-    ip_address = row['ip_address']
-    expected_hostname = row.get('expected_hostname')  # Obtener el nombre del host esperado si está disponible
-    
-    # Actualizar los parámetros del dispositivo con la IP actual
+    ip_address = row["ip_address"]
+    expected_hostname = row.get(
+        "expected_hostname"
+    )  # Get expected hostname if available
+
+    # Update device parameters with the current IP
     device_params_local = device_params.copy()
-    device_params_local['host'] = ip_address
+    device_params_local["host"] = ip_address
 
-    # Guardar logs ssh
+    # Save SSH logs
     output_logs = f"./session_logs/session_log_{ip_address}.log"
-    device_params_local['session_log'] = output_logs
+    device_params_local["session_log"] = output_logs
 
-    pprint(f"Conectando a {ip_address}...")
+    pprint(f"Connecting to {ip_address}...")
     try:
         with ConnectHandler(**device_params_local) as net_connect:
-            # Entrar al modo enable
+            # Enter enable mode
             net_connect.enable()
             current_prompt = net_connect.find_prompt()
 
-            route = net_connect.send_command('show ip route 0.0.0.0', expect_string=current_prompt, read_timeout=180)
-            protocolo = re.search(r'Known via\s+"([^"]+)"', route).group(1)
+            route = str(
+                net_connect.send_command(
+                    "show ip route 0.0.0.0",
+                    expect_string=current_prompt,
+                    read_timeout=180,
+                )
+            )
+            match_protocol = re.search(r'Known via\s+"([^"]+)"', route)
+            protocol = match_protocol.group(1) if match_protocol else None
 
-            result = f"{ip_address},{expected_hostname},{current_prompt},{protocolo}"
-            net_connect.disconnect()            
-            
+            result = f"{ip_address},{expected_hostname},{current_prompt},{protocol}"
+            net_connect.disconnect()
+
     except NetMikoTimeoutException:
-        print(f"Timeout al conectar a {ip_address}")
+        print(f"Timeout connecting to {ip_address}")
         result = f"{ip_address},{expected_hostname},,Error: Timeout"
     except NetMikoAuthenticationException:
-        print(f"Autenticación fallida al conectar a {ip_address}")
+        print(f"Authentication failed connecting to {ip_address}")
         result = f"{ip_address},{expected_hostname},,Error: Authentication failed"
-    except (SSHException):
-        print (f'SSH might not be enabled: {ip_address}')
+    except SSHException:
+        print(f"SSH might not be enabled: {ip_address}")
         result = f"{ip_address},{expected_hostname},,Error: SSH connection failed"
-    except Exception as err:
-        print(f"Error al conectar a {ip_address}: {err}")
+    except (OSError, ValueError, RuntimeError) as err:
+        print(f"Error connecting to {ip_address}: {err}")
         result = f"{ip_address},{expected_hostname},,Error: General {err}"
     with results_lock:
         results.append(result)
+
 
 # Create a ThreadPoolExecutor to manage threads
 with cf.ThreadPoolExecutor() as executor:
@@ -78,21 +88,21 @@ with cf.ThreadPoolExecutor() as executor:
     for future in cf.as_completed(futures):
         future.result()
 
-# Encabezados para guardar resultados en un archivo xlsx:
-header = ['ip_address', 'expected_hostname', 'prompt', 'protocolo']
+# Headers for saving results to an xlsx file:
+header = ["ip_address", "expected_hostname", "prompt", "protocolo"]
 
 data = []
 for result in results:
-    fields = result.split(',', 3)
+    fields = result.split(",", 3)
     data.append(fields)
 
-# Crear un DataFrame con los resultados
+# Create a DataFrame with the results
 df = pd.DataFrame(data, columns=header)
 
-# Guardar el DataFrame en un archivo Excel
+# Save the DataFrame to an Excel file
 df.to_excel(output_file, index=False)
-pprint(f'Resultados guardados en {output_file}')
+pprint(f"Results saved in {output_file}")
 
 end_time = time.time()
 elapsed_time = (end_time - start_time) / 60
-pprint(f'Total execution time: {elapsed_time:.2f} minutos')
+pprint(f"Total execution time: {elapsed_time:.2f} minutos")

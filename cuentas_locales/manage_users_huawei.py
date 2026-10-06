@@ -1,110 +1,139 @@
 import concurrent.futures as cf
-import threading
-import pandas as pd
-from netmiko import ConnectHandler, NetMikoTimeoutException, NetMikoAuthenticationException
-from paramiko.ssh_exception import SSHException
-import devices as dev
-from rich.pretty import pprint
-import re
 import os
+import re
+import threading
+
+import devices as dev
+import pandas as pd
 from dotenv import load_dotenv
+from netmiko import (
+    ConnectHandler,
+    NetMikoAuthenticationException,
+    NetMikoTimeoutException,
+)
+from paramiko.ssh_exception import SSHException
+from rich.pretty import pprint
 
 load_dotenv()
 
-# Leer los datos del archivo xlsx usando pandas
-df = pd.read_excel('./Files/ctas_huawei.xlsx','Hoja1')
+# Read data from the xlsx file using pandas
+df = pd.read_excel("./Files/ctas_huawei.xlsx", "Hoja1")
 
-# Guardar el DataFrame en un archivo Excel
-output_file = './Results/huawei_results.xlsx'
+# Save the DataFrame to an Excel file
+output_file = "./Results/huawei_results.xlsx"
 
-# Datos comunes de conexión (SSH o Telnet con cuenta NT)
+# Common connection parameters (SSH or Telnet)
 device_params = dev.huawei_ssh
 
-# Lista para almacenar los resultados
+# List to store results
 results = []
 results_lock = threading.Lock()
 
-def verify_device(row):
-    ip_address = row['ip_address']
-    expected_hostname = row.get('expected_hostname')
-    
-    # Actualizar los parámetros del dispositivo con la IP actual
-    device_params_local = device_params.copy()
-    device_params_local['host'] = ip_address
-    
-    # Guardar logs ssh
-    output_logs = f"./session_logs/{ip_address}.log"
-    device_params_local['session_log'] = output_logs
 
-    pprint(f"Conectando a {ip_address}...")
+def verify_device(row):
+    ip_address = row["ip_address"]
+    expected_hostname = row.get("expected_hostname")
+
+    # Update device parameters with the current IP
+    device_params_local = device_params.copy()
+    device_params_local["host"] = ip_address
+
+    # Save SSH logs
+    output_logs = f"./session_logs/{ip_address}.log"
+    device_params_local["session_log"] = output_logs
+
+    pprint(f"Connecting to {ip_address}...")
     try:
         with ConnectHandler(**device_params_local) as net_connect:
             current_prompt = net_connect.find_prompt()
 
-            # Entrar al modo configuración global del equipo y módulo aaa
+            # Enter global configuration mode and aaa module
             def global_config():
                 net_connect.config_mode()
-                net_connect.send_command_timing('aaa', strip_prompt=False, strip_command=False)
-            
-            # Obtener la configuración actual del dispositivo
-            output = net_connect.send_command("display current-configuration | include local-user", read_timeout=180)
-            #print(output)
-            # Extraer los nombres de usuarios creados
-            #usernames = output.splitlines()
-            local_users = set(re.findall(r' local-user (?!policy)(\S+)', output))
+                net_connect.send_command_timing(
+                    "aaa", strip_prompt=False, strip_command=False
+                )
 
-            # Imprimir la lista de usuarios
-            pprint(f'Usuarios en {ip_address} {expected_hostname}: {local_users}')
+            # Get current device configuration
+            output = str(
+                net_connect.send_command(
+                    "display current-configuration | include local-user",
+                    read_timeout=180,
+                )
+            )
 
-            # Entrar al modo de configuración global con la función creada previamente
+            # Extract created usernames
+            local_users = set(re.findall(r" local-user (?!policy)(\S+)", output))
+
+            # Print the user list
+            pprint(f"Users on {ip_address} {expected_hostname}: {local_users}")
+
+            # Enter global configuration mode using the previously created function
             global_config()
-            
-            allowed_users = {os.getenv('user_campus'), os.getenv('user_ntt')}
+
+            allowed_users = {
+                u
+                for u in {os.getenv("user_campus"), os.getenv("user_ntt")}
+                if u is not None
+            }
 
             if local_users == allowed_users:
-                pprint(f"En {ip_address} {expected_hostname},solo están creados los usuarios permitidos: {', '.join(local_users)}")
-                result = f"{ip_address},{expected_hostname},{current_prompt},Usuarios permitidos ya configurados"
+                pprint(
+                    f"On {ip_address} {expected_hostname}, only allowed users are configured: {', '.join(local_users)}"
+                )
+                result = f"{ip_address},{expected_hostname},{current_prompt},Allowed users already configured"
             else:
-                delete_commands = [f'undo local-user {user}' for user in local_users if user not in allowed_users]
-                pprint(f"Comando a ejecutar en {ip_address}: {delete_commands}")
+                delete_commands = [
+                    f"undo local-user {user}"
+                    for user in local_users
+                    if user not in allowed_users
+                ]
+                pprint(f"Commands to execute on {ip_address}: {delete_commands}")
 
-                # Enviar comandos de eliminación
+                # Send delete commands
                 for cmd in delete_commands:
-                    pprint(f"Eliminando usuario en {ip_address} {expected_hostname} : {cmd}")
-                    net_connect.send_command_timing(cmd, strip_prompt=False, strip_command=False)
-                    net_connect.send_command_timing('\n', strip_prompt=False, strip_command=False)  # Confirmar eliminación
+                    pprint(f"Deleting user on {ip_address} {expected_hostname} : {cmd}")
+                    net_connect.send_command_timing(
+                        cmd, strip_prompt=False, strip_command=False
+                    )
+                    net_connect.send_command_timing(
+                        "\n", strip_prompt=False, strip_command=False
+                    )  # Confirm deletion
 
-                # Agregar los usuarios no permitidos si no están presentes
+                # Add missing allowed users if not already present
                 missing_users = allowed_users - local_users
                 for user in missing_users:
                     new_users = [
-                    f'local-user {user} password irreversible-cipher {os.getenv(f'pass_{user}')}', # usuario soportentt 
-                    f'local-user {user} service-type terminal ssh', # service-type soportentt
+                        f"local-user {user} password irreversible-cipher {os.getenv(f'pass_{user}')}",  # user password
+                        f"local-user {user} service-type terminal ssh",  # service-type
                     ]
                     if new_users:
-                        pprint(f"Agregando usuarios en {ip_address} {expected_hostname}: {new_users}")
+                        pprint(
+                            f"Adding users on {ip_address} {expected_hostname}: {new_users}"
+                        )
                         net_connect.send_config_set(new_users)
-            
-                net_connect.save_config() # Guardar la configuración
+
+                net_connect.save_config()  # Save configuration
                 current_prompt = net_connect.find_prompt()
-                missing_users_str = ', '.join(missing_users) if missing_users else "0"
-                result = f"{ip_address},{expected_hostname},{current_prompt},Usuarios actualizados: eliminados no permitidos y añadidos faltantes {missing_users_str}"
+                missing_users_str = ", ".join(missing_users) if missing_users else "0"
+                result = f"{ip_address},{expected_hostname},{current_prompt},Users updated: removed non-allowed and added missing {missing_users_str}"
                 print(result)
-    
+
     except NetMikoTimeoutException:
-        print(f"Timeout al conectar a {ip_address}")
+        print(f"Timeout connecting to {ip_address}")
         result = f"{ip_address},{expected_hostname},,Error: Timeout"
     except NetMikoAuthenticationException:
-        print(f"Autenticación fallida al conectar a {ip_address}")
+        print(f"Authentication failed connecting to {ip_address}")
         result = f"{ip_address},{expected_hostname},,Error: Authentication failed"
-    except (SSHException):
-        print (f'SSH might not be enabled: {ip_address}')
+    except SSHException:
+        print(f"SSH might not be enabled: {ip_address}")
         result = f"{ip_address},{expected_hostname},,Error: SSH connection failed"
-    except Exception as err:
-        print(f"Error al conectar a {ip_address}: {err}")
+    except (OSError, ValueError, RuntimeError) as err:
+        print(f"Error connecting to {ip_address}: {err}")
         result = f"{ip_address},{expected_hostname},,Error: General {err}"
     with results_lock:
         results.append(result)
+
 
 # Create a ThreadPoolExecutor to manage threads
 with cf.ThreadPoolExecutor() as executor:
@@ -114,17 +143,17 @@ with cf.ThreadPoolExecutor() as executor:
     for future in cf.as_completed(futures):
         future.result()
 
-# Encabezados para guardar resultados en un archivo xlsx:
-header = ['ip_address', 'expected_hostname', 'prompt', 'result']
+# Headers for saving results to an xlsx file:
+header = ["ip_address", "expected_hostname", "prompt", "result"]
 
 data = []
 for result in results:
-    fields = result.split(',', 3)
+    fields = result.split(",", 3)
     data.append(fields)
 
-# Crear un DataFrame con los resultados
+# Create a DataFrame with the results
 df = pd.DataFrame(data, columns=header)
 
-# Guardar el DataFrame en un archivo Excel
+# Save the DataFrame to an Excel file
 df.to_excel(output_file, index=False)
-pprint(f'Resultados guardados en {output_file}')
+pprint(f"Results saved in {output_file}")

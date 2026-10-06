@@ -7,13 +7,13 @@ import devices as dev
 from rich.pretty import pprint
 
 
-# Leer los datos del archivo xlsx usando pandas
+# Read data from the xlsx file using pandas
 df = pd.read_excel('./Files/snmp_cisco.xlsx','Hoja1')
 
-# Guardar el DataFrame en un archivo Excel
+# Save the DataFrame to an Excel file
 output_file = './Results/snmp_cisco_send_results.xlsx'
 
-# # Datos comunes de conexión (SSH o Telnet con cuenta NT, mantenimiento, fala04, faladmin)
+# # Common connection parameters (SSH or Telnet)
 device_params = dev.cisco_ssh
 #device_params = dev.cisco_ssh_mante
 #device_params = dev.cisco_ssh_fala04
@@ -23,53 +23,53 @@ device_params = dev.cisco_ssh
 #device_params = dev.cisco_telnet_fala04
 #device_params = dev.cisco_telnet_faladmin
 
-# Lista para almacenar los resultados
+# List to store results
 results = []
 results_lock = threading.Lock()
 
 def verify_device(row):
     ip_address = row['ip_address']
-    expected_hostname = row.get('expected_hostname')  # Obtener el nombre del host esperado si está disponible
+    expected_hostname = row.get('expected_hostname')  # Get expected hostname if available
     
-    # Actualizar los parámetros del dispositivo con la IP actual
+    # Update device parameters with the current IP
     device_params_local = device_params.copy()
     device_params_local['host'] = ip_address
 
-    # Guardar logs ssh
+    # Save SSH logs
     output_logs = f"./session_logs/session_log_{ip_address}.log"
     device_params_local['session_log'] = output_logs
 
-    pprint(f"Conectando a {ip_address}...")
+    pprint(f"Connecting to {ip_address}...")
     try:
         with ConnectHandler(**device_params_local) as net_connect:
-            # Entrar al modo enable
+            # Enter enable mode
             net_connect.enable()
             current_prompt = net_connect.find_prompt()
             
-            # Entrar al modo de configuración global
+            # Enter global configuration mode
             net_connect.config_mode()
 
-            # Agrega comunidad REMOVED_COMMUNITY
+            # Add REMOVED_COMMUNITY community
             community = 'snmp-server community REMOVED_COMMUNITY RO'
             net_connect.send_config_set([community])
 
-            net_connect.save_config() # Guardar la configuración
-            result = f"{ip_address},{expected_hostname},{current_prompt},{community} agregado"
+            net_connect.save_config() # Save configuration
+            result = f"{ip_address},{expected_hostname},{current_prompt},{community} added"
             net_connect.disconnect()
             print(result)
             
             
     except NetMikoTimeoutException:
-        print(f"Timeout al conectar a {ip_address}")
+        print(f"Timeout connecting to {ip_address}")
         result = f"{ip_address},{expected_hostname},,Error: Timeout"
     except NetMikoAuthenticationException:
-        print(f"Autenticación fallida al conectar a {ip_address}")
+        print(f"Authentication failed connecting to {ip_address}")
         result = f"{ip_address},{expected_hostname},,Error: Authentication failed"
     except (SSHException):
         print (f'SSH might not be enabled: {ip_address}')
         result = f"{ip_address},{expected_hostname},,Error: SSH connection failed"
     except Exception as err:
-        print(f"Error al conectar a {ip_address}: {err}")
+        print(f"Error connecting to {ip_address}: {err}")
         result = f"{ip_address},{expected_hostname},,Error: General {err}"
     with results_lock:
         results.append(result)
@@ -82,7 +82,7 @@ with cf.ThreadPoolExecutor() as executor:
     for future in cf.as_completed(futures):
         future.result()
 
-# Encabezados para guardar resultados en un archivo xlsx:
+# Headers for saving results to an xlsx file:
 header = ['ip_address', 'expected_hostname', 'prompt', 'result']
 
 data = []
@@ -90,9 +90,9 @@ for result in results:
     fields = result.split(',', 3)
     data.append(fields)
 
-# Crear un DataFrame con los resultados
+# Create a DataFrame with the results
 df = pd.DataFrame(data, columns=header)
 
-# Guardar el DataFrame en un archivo Excel
+# Save the DataFrame to an Excel file
 df.to_excel(output_file, index=False)
-pprint(f'Resultados guardados en {output_file}')
+pprint(f'Results saved in {output_file}')

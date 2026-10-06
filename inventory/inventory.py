@@ -1,206 +1,272 @@
 import concurrent.futures as cf
-import threading
-import pandas as pd
-from netmiko import ConnectHandler, NetMikoTimeoutException, NetMikoAuthenticationException
-from paramiko.ssh_exception import SSHException
-import devices as dev
-from rich.pretty import pprint
 import re
+import threading
 import time
 
-# Iniciar el tiempo de ejecución
+import devices as dev
+import pandas as pd
+from netmiko import (
+    ConnectHandler,
+    NetMikoAuthenticationException,
+    NetMikoTimeoutException,
+)
+from paramiko.ssh_exception import SSHException
+from rich.pretty import pprint
+
+# Start execution timer
 start_time = time.time()
 
-# Leer los datos del archivo xlsx usando pandas
-df = pd.read_excel('./Files/inventory.xlsx','Hoja1')
+# Read data from the xlsx file using pandas
+df = pd.read_excel("./Files/inventory.xlsx", "Hoja1")
 
-# Datos comunes de conexión para netmiko (ajustar según sea necesario)
+# Common connection parameters for netmiko (adjust as needed)
 device_params = dev.cisco_ssh
-#device_params = dev.cisco_telnet
+# device_params = dev.cisco_telnet
+
 
 def clean_text(text):
-    """Elimina caracteres no imprimibles de un string."""
-    return re.sub(r'[\x00-\x1F\x7F]', '', str(text))  # Remueve caracteres ASCII no imprimibles
+    """Remove non-printable characters from a string."""
+    return re.sub(
+        r"[\x00-\x1F\x7F]", "", str(text)
+    )  # Remove non-printable ASCII characters
 
-# Guardar resultados
+
+# Save results
 def save_results(results, output_file):
-    header = ['ip_address', 'expected_hostname', 'brand', 'result_script' ,'prompt', 'modelo', 'serial', 'software', 'existing_users', 'snmp community']
-    
+    header = [
+        "ip_address",
+        "expected_hostname",
+        "brand",
+        "result_script",
+        "prompt",
+        "model",
+        "serial",
+        "software",
+        "existing_users",
+        "snmp community",
+    ]
+
     data = []
     for result in results:
-        fields = result.split(';', 9)
-        cleaned_fields = [clean_text(field) for field in fields]  # Aplica la limpieza
+        fields = result.split(";", 9)
+        cleaned_fields = [clean_text(field) for field in fields]  # Apply cleaning
         data.append(cleaned_fields)
 
-        #data.append(fields)
-
+        # data.append(fields)
 
     df = pd.DataFrame(data, columns=header)
     df.to_excel(output_file, index=False)
-    pprint(f'Resultados guardados en {output_file}')
+    pprint(f"Results saved in {output_file}")
 
-# Función para conectarse a un dispositivo
+
+# Function to connect to a device
 def connect_device(device_params, ip_address):
     device_params_local = device_params.copy()
-    device_params_local['host'] = ip_address
-    device_params_local['session_log'] = f"./session_logs/{ip_address}.log"
+    device_params_local["host"] = ip_address
+    device_params_local["session_log"] = f"./session_logs/{ip_address}.log"
     return ConnectHandler(**device_params_local)
 
-# Función genérica de manejo de errores
+
+# Generic error handling function
 def handle_exceptions(ip_address, expected_hostname, brand, err):
     error_map = {
         NetMikoTimeoutException: "Error: Timeout",
         NetMikoAuthenticationException: "Error: Authentication failed",
-        SSHException: "Error: SSH connection failed"
+        SSHException: "Error: SSH connection failed",
     }
     error_msg = error_map.get(type(err), f"Error: General {err}")
     pprint(f"{ip_address} - {error_msg}")
     return f"{ip_address};{expected_hostname};{brand};{error_msg};;;;;;"
 
-# Función para gestionar equipos en Cisco
+
+# Function to manage Cisco devices
 def manage_cisco(net_connect, ip_address, expected_hostname, brand):
     current_prompt = net_connect.find_prompt()
-    device_info = net_connect.send_command("show version", expect_string=current_prompt, read_timeout=180)
+    device_info = str(
+        net_connect.send_command(
+            "show version", expect_string=current_prompt, read_timeout=180
+        )
+    )
 
-    # Obtener modelo, serial y SO del dispositivo
-    if "Cisco Nexus" in device_info: # Si el dispositivo es Cisco Nexus, ejecuta este bloque
-        modelo = re.search(r'Hardware\s+(.*)',device_info, re.IGNORECASE).group(1)
-        serial = re.search(r'VDH=+(.*)', net_connect.send_command("show license host-id", expect_string=current_prompt, read_timeout=180)).group(1)
-        software = re.search(r'System version+(.*)', device_info).group()    
-    else: # Si no es Cisco Nexus, ejecuta este bloque
-        modelo = re.search(r'Model [N-n]umber+(\W)+(.*)', device_info).group(2)
-        serial = re.findall(r'System [S-s]erial [N-n]umber\s+:\s+(\S+)', device_info)
-        software = re.search(r'(Version)+(.*)', device_info).group()
-    
-    # Obtener usuarios locales creados
+    # Get model, serial and OS of the device
+    if "Cisco Nexus" in device_info:  # If device is Cisco Nexus, run this block
+        match_model = re.search(r"Hardware\s+(.*)", device_info, re.IGNORECASE)
+        model = match_model.group(1) if match_model else None
+
+        match_serial = re.search(
+            r"VDH=+(.*)",
+            net_connect.send_command(
+                "show license host-id", expect_string=current_prompt, read_timeout=180
+            ),
+        )
+        serial = match_serial.group(1) if match_serial else None
+
+        match_software = re.search(r"System version+(.*)", device_info)
+        software = match_software.group() if match_software else None
+
+    else:  # Otherwise, run this block
+        match_model = re.search(r"Model [N-n]umber+(\W)+(.*)", device_info)
+        model = match_model.group(2) if match_model else None
+
+        serial = re.findall(r"System [S-s]erial [N-n]umber\s+:\s+(\S+)", device_info)
+
+        match_software = re.search(r"(Version)+(.*)", device_info)
+        software = match_software.group() if match_software else None
+
+    # Get local users
     usernames = net_connect.send_command("show running-config | include username")
-    existing_users = [line.split()[1] for line in usernames.splitlines() if line.startswith('username')]
+    existing_users = [
+        line.split()[1]
+        for line in usernames.splitlines()
+        if line.startswith("username")
+    ]
 
-    # Obtener SNMP Community
-    snmp = net_connect.send_command('show running-config | include community', expect_string=current_prompt, read_timeout=180)
-    snmp_match = re.search(r'REMOVED_COMMUNITY', snmp, re.IGNORECASE) 
+    # Get SNMP Community
+    snmp = net_connect.send_command(
+        "show running-config | include community",
+        expect_string=current_prompt,
+        read_timeout=180,
+    )
+    snmp_match = re.search(r"REMOVED_COMMUNITY", snmp, re.IGNORECASE)
     if snmp_match:
         snmp_match = snmp_match.group(0)
-    else: None
 
-    # Obtener ip tacacs source-interface
-    tacacs = net_connect.send_command("show running-config | section aaa", expect_string=current_prompt, read_timeout=180)
-    tacacs_match = re.search(r'ip tacacs source-interface\s+(.*)', tacacs) if tacacs else None
-    tacacs_source = tacacs_match.group(1).strip() if tacacs_match else "No encontrado ip tacacs source-interface en módulo aaa"
-    result_script= "OK"
+    result_script = "OK"
 
-    #return f"{ip_address},{expected_hostname},{current_prompt},{modelo},{serial},{software},{existing_users},{snmp},{tacacs_source}"
-    return f"{ip_address};{expected_hostname};{brand};{result_script};{current_prompt};{modelo};{serial};{software};{existing_users};{snmp_match}"
+    return f"{ip_address};{expected_hostname};{brand};{result_script};{current_prompt};{model};{serial};{software};{existing_users};{snmp_match}"
 
 
-# Función para gestionar equipos Extreme
+# Function to manage Extreme devices
 def manage_extreme(net_connect, ip_address, expected_hostname, brand):
     current_prompt = net_connect.find_prompt()
 
-    # Obtener modelo, serial y SO del dispositivo
-    device_info = net_connect.send_command("show switch", expect_string=current_prompt, read_timeout=180)
+    # Get model, serial and OS of the device
+    device_info = net_connect.send_command(
+        "show switch", expect_string=current_prompt, read_timeout=180
+    )
     current_prompt = net_connect.find_prompt()
-    device_serial = net_connect.send_command("show version", expect_string=current_prompt, read_timeout=180)
+    device_serial = net_connect.send_command(
+        "show version", expect_string=current_prompt, read_timeout=180
+    )
     current_prompt = net_connect.find_prompt()
-    modelo = re.search(r'System Type:\s+(.*)', device_info, re.IGNORECASE).group(1)
-    serial = re.search(r'(\d{4}[A-Z]-\d{5})', device_serial, re.IGNORECASE).group(1)
-    software = re.search(r'Primary ver:\s+(.*)', device_info, re.IGNORECASE).group(1)
+    match_model = re.search(r"System Type:\s+(.*)", device_info, re.IGNORECASE)
+    model = match_model.group(1) if match_model else None
 
-    # Obtener usuarios locales creados
+    match_serial = re.search(r"(\d{4}[A-Z]-\d{5})", device_serial, re.IGNORECASE)
+    serial = match_serial.group(1) if match_serial else None
+
+    match_software = re.search(r"Primary ver:\s+(.*)", device_info, re.IGNORECASE)
+    software = match_software.group(1) if match_software else None
+
+    # Get local users
     usernames = net_connect.send_command("show accounts")
-    existing_users = re.findall(r'^\s+([a-zA-Z0-9]+)', usernames, re.MULTILINE)[1:]
+    existing_users = re.findall(r"^\s+([a-zA-Z0-9]+)", usernames, re.MULTILINE)[1:]
 
-    # Obtener SNMP Community
-    snmp = net_connect.send_command('show configuration | include community', expect_string=current_prompt, read_timeout=180)
-    snmp_match = re.search(r'REMOVED_COMMUNITY', snmp, re.IGNORECASE) 
+    # Get SNMP Community
+    snmp = net_connect.send_command(
+        "show configuration | include community",
+        expect_string=current_prompt,
+        read_timeout=180,
+    )
+    snmp_match = re.search(r"REMOVED_COMMUNITY", snmp, re.IGNORECASE)
     if snmp_match:
         snmp_match = snmp_match.group(0)
-    else: None
 
-    tacacs_source = "N/A"
-    result_script= "OK"
-    #return f"{ip_address},{expected_hostname},{current_prompt},{modelo},{serial},{software},{existing_users},{snmp},{tacacs_source}"
-    return f"{ip_address};{expected_hostname};{brand};{result_script};{current_prompt};{modelo};{serial};{software};{existing_users};{snmp_match}"
+    result_script = "OK"
 
-# Función para gestionar equipos Huawei
+    return f"{ip_address};{expected_hostname};{brand};{result_script};{current_prompt};{model};{serial};{software};{existing_users};{snmp_match}"
+
+
+# Function to manage Huawei devices
 def manage_huawei(net_connect, ip_address, expected_hostname, brand):
     current_prompt = net_connect.find_prompt()
 
-    # Obtener modelo, serial y SO del dispositivo
-    device_info = net_connect.send_command("display version", expect_string=current_prompt, read_timeout=180)
-    device_serial = net_connect.send_command("display device esn", expect_string=current_prompt, read_timeout=180)
-    modelo = (re.findall(r'Type\s+\W+(.*)', device_info))
-    software = re.search(r'Version\s(.*)', device_info).group(1)
-    serial = re.findall(r'slot\s+[0-9]+[:]+\s+(.*)', device_serial)
+    # Get model, serial and OS of the device
+    device_info = net_connect.send_command(
+        "display version", expect_string=current_prompt, read_timeout=180
+    )
+    device_serial = net_connect.send_command(
+        "display device esn", expect_string=current_prompt, read_timeout=180
+    )
+    model = re.findall(r"Type\s+\W+(.*)", device_info)
 
-    # Obtener usuarios locales creados
-    usernames = net_connect.send_command("display current-configuration | include local-user")
-    existing_users = set(re.findall(r' local-user (?!policy)(\S+)', usernames))
+    match_software = re.search(r"Version\s(.*)", device_info)
+    software = match_software.group(1) if match_software else None
+
+    serial = re.findall(r"slot\s+[0-9]+[:]+\s+(.*)", device_serial)
+
+    # Get local users
+    usernames = net_connect.send_command(
+        "display current-configuration | include local-user"
+    )
+    existing_users = set(re.findall(r" local-user (?!policy)(\S+)", usernames))
 
     snmp = "N/A"
-    tacacs_source = "N/A"
-    result_script= "OK"
-    #return f"{ip_address},{expected_hostname},{current_prompt},{modelo},{serial},{software},{existing_users},{snmp},{tacacs_source}"
-    return f"{ip_address};{expected_hostname};{brand};{result_script};{current_prompt};{modelo};{serial};{software};{existing_users};{snmp}"
+    result_script = "OK"
+
+    return f"{ip_address};{expected_hostname};{brand};{result_script};{current_prompt};{model};{serial};{software};{existing_users};{snmp}"
 
 
 BRAND_FUNCTIONS = {
-    'Cisco': (dev.cisco_ssh, manage_cisco),
+    "Cisco": (dev.cisco_ssh, manage_cisco),
     #'Cisco': (dev.cisco_telnet, manage_cisco),
-    'Extreme': (dev.extreme_ssh, manage_extreme),
+    "Extreme": (dev.extreme_ssh, manage_extreme),
     #'Extreme': (dev.extreme_telnet, manage_extreme),
-    'Huawei': (dev.huawei_ssh, manage_huawei)
+    "Huawei": (dev.huawei_ssh, manage_huawei),
 }
 
 results = []
 results_lock = threading.Lock()
 
+
 def verify_device(row):
-    ip_address = row['ip_address']
-    expected_hostname = row.get('expected_hostname')
-    brand = row.get('brand')
+    ip_address = row["ip_address"]
+    expected_hostname = row.get("expected_hostname")
+    brand = row.get("brand")
 
     if brand not in BRAND_FUNCTIONS:
-        result = f"{ip_address},{expected_hostname},,Error: Marca desconocida"
+        result = f"{ip_address},{expected_hostname},,Error: Unknown brand"
         with results_lock:
             results.append(result)
         return
 
     device_params, manage_function = BRAND_FUNCTIONS[brand]
-    
-    # Inicializar result como un diccionario vacío antes de intentar cualquier operación
+
+    # Initialize result as an empty dict before attempting any operation
     result = {
-        'ip_address': ip_address,
-        'expected_hostname': expected_hostname,
+        "ip_address": ip_address,
+        "expected_hostname": expected_hostname,
         "result_script": "OK",
-        'prompt': '',
-        'modelo': '',
-        'serial': '',
-        'software': '',
-        'existing_users': '',
-        'snmp': '',}
+        "prompt": "",
+        "model": "",
+        "serial": "",
+        "software": "",
+        "existing_users": "",
+        "snmp": "",
+    }
 
     try:
         with connect_device(device_params, ip_address) as net_connect:
             result = manage_function(net_connect, ip_address, expected_hostname, brand)
             pprint(result)
-    except Exception as err:
+    except (OSError, ValueError, RuntimeError) as err:
         result = handle_exceptions(ip_address, expected_hostname, brand, err)
-    
+
     with results_lock:
         results.append(result)
 
-# Ejecutar en múltiples hilos
+
+# Run in multiple threads
 with cf.ThreadPoolExecutor() as executor:
     futures = [executor.submit(verify_device, row) for _, row in df.iterrows()]
     for future in cf.as_completed(futures):
         future.result()
 
-# Guardar resultados
-inventory_output = './Results/inventory_results.xlsx'
+# Save results
+inventory_output = "./Results/inventory_results.xlsx"
 save_results(results, inventory_output)
 
-# Calcular y mostrar el tiempo total de ejecución
+# Calculate and display total execution time
 end_time = time.time()
 elapsed_time = (end_time - start_time) / 60
-pprint(f'Tiempo total de ejecución: {elapsed_time:.2f} minutos')
+pprint(f"Total execution time: {elapsed_time:.2f} minutes")
