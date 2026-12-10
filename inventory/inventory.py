@@ -127,7 +127,7 @@ def manage_cisco(net_connect, ip_address, expected_hostname, brand):
         expect_string=current_prompt,
         read_timeout=180,
     )
-    snmp_match = re.search(r"REMOVED_COMMUNITY", snmp, re.IGNORECASE)
+    snmp_match = re.search(r"community", snmp, re.IGNORECASE)
     if snmp_match:
         snmp_match = snmp_match.group(0)
 
@@ -168,7 +168,7 @@ def manage_extreme(net_connect, ip_address, expected_hostname, brand):
         expect_string=current_prompt,
         read_timeout=180,
     )
-    snmp_match = re.search(r"REMOVED_COMMUNITY", snmp, re.IGNORECASE)
+    snmp_match = re.search(r"community", snmp, re.IGNORECASE)
     if snmp_match:
         snmp_match = snmp_match.group(0)
 

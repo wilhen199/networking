@@ -48,7 +48,7 @@ def verify_device(row):
             current_prompt = net_connect.find_prompt()
 
             net_connect.config_mode()
-            cmd = "snmp-server host 10.120.8.18 version 2c REMOVED_COMMUNITY"
+            cmd = "snmp-server host 10.120.8.18 version 2c community"
             net_connect.send_command_timing(
                 cmd, strip_prompt=False, strip_command=False
             )

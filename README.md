@@ -20,7 +20,7 @@ Scripts para la gestión de cuentas locales en dispositivos de red de distintos 
   - [get_snmp_cisco.py](snmp/get_snmp_cisco.py) - Script para obtener community SNMP configurado en equipos Cisco.
   - [get_snmp_extreme.py](snmp/get_snmp_extreme.py) - Script para obtener community SNMP configurado en equipos Extreme.
 - **SET**:
-  - [set_snmp_cisco.py](snmp/set_snmp_cisco.py) - Script para configurar community SNMPv2 `REMOVED_COMMUNITY` en equipos Cisco.
+  - [set_snmp_cisco.py](snmp/set_snmp_cisco.py) - Script para configurar community SNMPv2 `community` en equipos Cisco.
 
 ### 3. **DNA**
 
